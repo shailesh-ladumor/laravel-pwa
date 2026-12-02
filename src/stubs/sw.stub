@@ -112,6 +112,7 @@ async function syncRequests() {
     const tx = db.transaction('offline-requests', 'readonly');
     const store = tx.objectStore('offline-requests');
     const requests = await getAllRequests(store);
+    let failed = 0;
 
     for (const req of requests) {
         try {
@@ -122,13 +123,31 @@ async function syncRequests() {
             });
 
             if (response.ok) {
-                const deleteTx = db.transaction('offline-requests', 'readwrite');
-                deleteTx.objectStore('offline-requests').delete(req.id);
+                await deleteRequest(db, req.id);
+            } else {
+                failed++;
             }
         } catch (err) {
-            console.error('[Laravel PWA] Sync failed for:', req.url, err);
+            console.warn('[Laravel PWA] Sync failed for:', req.url, err);
+            failed++;
         }
     }
+
+    // A sync that resolves is marked done and never fires again, so the
+    // requests still left would sit in IndexedDB for good. Rejecting tells
+    // the browser to retry this sync later.
+    if (failed > 0) {
+        throw new Error(`[Laravel PWA] ${failed} request(s) still queued, will retry.`);
+    }
+}
+
+function deleteRequest(db, id) {
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction('offline-requests', 'readwrite');
+        tx.objectStore('offline-requests').delete(id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+    });
 }
 
 function openDB() {
